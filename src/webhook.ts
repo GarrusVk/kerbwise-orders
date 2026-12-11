@@ -9,6 +9,7 @@ if (!SECRET) throw new Error("WEBHOOK_SECRET is not set");
 const MAX_AHEAD_SECONDS = 5 * 60;
 // Retries reuse the first signature for up to 24 hours. See DECISIONS.md.
 const MAX_AGE_SECONDS = 25 * 60 * 60;
+const LATE_FAILURE_REVIEW_REASON = "A payment failed after this order was paid. Check it in Brindlepay.";
 
 export const webhooks = express.Router();
 
@@ -40,15 +41,21 @@ async function apply(db: pg.PoolClient, event: Event): Promise<string | null> {
         const newer =
             order.status === "paid" &&
             (await db.query(`SELECT 1 FROM payment_events WHERE order_ref = $1 AND type = 'payment.succeeded' AND event_created < to_timestamp($2)`, [orderRef, event.created])).rowCount;
-        return newer ? "A payment failed after this order was paid. Check it in Brindlepay." : null;
+        return newer ? LATE_FAILURE_REVIEW_REASON : null;
     }
 
     if (amount !== order.amount_minor || currency !== order.currency) {
         return `Amount does not match. Order: ${(order.amount_minor / 100).toFixed(2)} ${order.currency}.`;
     }
+    const laterFailures = await db.query(
+        `UPDATE payment_events SET review_reason = $3
+         WHERE order_ref = $1 AND type = 'payment.failed' AND event_created > to_timestamp($2) AND review_reason IS NULL
+         RETURNING event_id`,
+        [orderRef, event.created, LATE_FAILURE_REVIEW_REASON]
+    );
     if (order.status === "paid") return "Second payment for an order already paid. The customer may have been charged twice.";
     await db.query(`UPDATE orders SET status = 'paid', paid_at = now() WHERE id = $1`, [order.id]);
-    return null;
+    return laterFailures.rowCount ? LATE_FAILURE_REVIEW_REASON : null;
 }
 
 function parseEvent(raw: Buffer): Event | null {
