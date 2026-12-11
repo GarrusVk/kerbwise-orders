@@ -1,0 +1,34 @@
+{
+  "name": "kerbwise-orders-api",
+  "private": true,
+  "engines": {
+    "node": ">=20.6"
+  },
+  "scripts": {
+    "migrate": "tsx --env-file=.env src/migrate.ts",
+    "start": "tsx --env-file=.env src/server.ts",
+    "test": "tsx --env-file=.env --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "format:check": "prettier --check .",
+    "format:write": "prettier --write .",
+    "lint:check": "eslint .",
+    "lint:fix": "eslint --fix ."
+  },
+  "dependencies": {
+    "express": "^5.3.0",
+    "pg": "^8.23.1",
+    "tsx": "^4.23.15"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "@typescript-eslint/eslint-plugin": "^7.18.0",
+    "@typescript-eslint/parser": "^7.18.0",
+    "eslint": "^8.57.1",
+    "eslint-config-prettier": "^10.2.0",
+    "eslint-plugin-node": "^11.1.0",
+    "prettier": "^3.10.2",
+    "typescript": "^7.0.2"
+  }
+}
