@@ -1,19 +1,21 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import express from "express";
 import { pool } from "./db";
+import { HttpError } from "./http/errors";
 
 export const review = express.Router();
 
 const hash = (s: string) => createHash("sha256").update(s).digest();
 const escape = (v: unknown) => String(v ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-review.get("/review", async (req, res) => {
+review.get("/review", async (req, res, next) => {
     const password = process.env.REVIEW_PASSWORD;
-    if (!password) return res.status(503).send("Set REVIEW_PASSWORD to use this page.");
+    if (!password) return next(new HttpError(503, "REVIEW_UNAVAILABLE", "Review access is not configured"));
     const [, encoded = ""] = (req.get("authorization") ?? "").split(" ");
     const given = Buffer.from(encoded, "base64").toString().split(":").slice(1).join(":");
     if (!timingSafeEqual(hash(given), hash(password))) {
-        return res.set("WWW-Authenticate", 'Basic realm="Kerbwise review"').status(401).send("Password needed.");
+        res.set("WWW-Authenticate", 'Basic realm="Kerbwise review"');
+        return next(new HttpError(401, "AUTHENTICATION_REQUIRED", "Password needed"));
     }
 
     const { rows } = await pool.query(

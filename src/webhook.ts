@@ -2,6 +2,9 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import express from "express";
 import type pg from "pg";
 import { transaction } from "./db";
+import { HttpError } from "./http/errors";
+import { sendSuccess } from "./http/responses";
+import { paymentEventSchema, type PaymentEvent } from "./http/schemas";
 
 const SECRET = process.env.WEBHOOK_SECRET;
 if (!SECRET) throw new Error("WEBHOOK_SECRET is not set");
@@ -25,10 +28,8 @@ export function verify(header: string, raw: Buffer, now = Math.floor(Date.now() 
     return parts.some(([k, v]) => k === "v1" && /^[0-9a-f]{64}$/.test(v ?? "") && timingSafeEqual(Buffer.from(v!, "hex"), expected));
 }
 
-type Event = { id: string; type: string; created: number; data: { orderRef?: unknown; amount?: unknown; currency?: unknown } };
-
 // Applies the event and returns why a person should look at it, or null.
-async function apply(db: pg.PoolClient, event: Event): Promise<string | null> {
+async function apply(db: pg.PoolClient, event: PaymentEvent): Promise<string | null> {
     const { orderRef, amount, currency } = event.data;
     if (event.type === "refund.created") return "Refund reported. Refunds are handled by hand.";
     if (event.type !== "payment.succeeded" && event.type !== "payment.failed") return "A type of message we do not handle yet.";
@@ -58,22 +59,21 @@ async function apply(db: pg.PoolClient, event: Event): Promise<string | null> {
     return laterFailures.rowCount ? LATE_FAILURE_REVIEW_REASON : null;
 }
 
-function parseEvent(raw: Buffer): Event | null {
+function parseEvent(raw: Buffer): PaymentEvent | null {
     try {
-        const e = JSON.parse(raw.toString("utf8"));
-        const ok = typeof e?.id === "string" && typeof e.type === "string" && Number.isSafeInteger(e.created) && typeof e.data === "object" && e.data;
-        return ok ? e : null;
+        const parsed = paymentEventSchema.safeParse(JSON.parse(raw.toString("utf8")));
+        return parsed.success ? parsed.data : null;
     } catch {
         return null;
     }
 }
 
 // express.raw keeps the exact bytes Brindlepay signed.
-webhooks.post("/webhooks/payments", express.raw({ type: () => true, limit: "100kb" }), async (req, res) => {
+webhooks.post("/webhooks/payments", express.raw({ type: () => true, limit: "100kb" }), async (req, res, next) => {
     const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-    if (!verify(req.get("brindlepay-signature") ?? "", raw)) return res.status(401).json({ error: "bad or expired signature" });
+    if (!verify(req.get("brindlepay-signature") ?? "", raw)) return next(new HttpError(401, "INVALID_SIGNATURE", "Bad or expired signature"));
     const event = parseEvent(raw);
-    if (!event) return res.status(400).json({ error: "not a valid event" });
+    if (!event) return next(new HttpError(400, "INVALID_EVENT", "Not a valid event"));
 
     // Recording the event and applying it succeed or fail together, so a failure is retried.
     await transaction(async (db) => {
@@ -88,5 +88,5 @@ webhooks.post("/webhooks/payments", express.raw({ type: () => true, limit: "100k
         if (reason) await db.query("UPDATE payment_events SET review_reason = $2 WHERE event_id = $1", [event.id, reason]);
     });
     console.log(`webhook ${event.id} ${event.type} processed`);
-    res.sendStatus(200);
+    return sendSuccess(res, { received: true });
 });

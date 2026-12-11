@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 import express from "express";
 import { transaction, pool } from "./db";
+import { HttpError } from "./http/errors";
+import { sendSuccess } from "./http/responses";
+import { createOrderSchema } from "./http/schemas";
 
 export const orders = express.Router();
 
@@ -16,22 +19,15 @@ const publicOrder = (row: any) => ({
     createdAt: row.created_at,
 });
 
-function parseOrder(body: any) {
-    const { customerName, email, amount, currency } = body ?? {};
-    if (typeof customerName !== "string" || !customerName.trim() || customerName.length > 200) return "customerName is required";
-    if (typeof email !== "string" || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return "a valid email is required";
-    if (currency !== "GBP") return "currency must be GBP";
-    if (typeof amount !== "number" || !(amount > 0) || amount > 100_000) return "amount must be above 0 and at most 100000";
-    const pence = Math.round(amount * 100);
-    if (Math.abs(amount * 100 - pence) > 1e-6) return "amount can have at most 2 decimals";
-    return { customerName: customerName.trim(), email: email.trim(), pence, currency };
-}
-
-orders.post("/orders", express.json({ limit: "10kb" }), async (req, res) => {
-    const input = parseOrder(req.body);
-    if (typeof input === "string") return res.status(400).json({ error: input });
+orders.post("/orders", async (req, res, next) => {
+    const parsed = createOrderSchema.safeParse(req.body);
+    if (!parsed.success) {
+        const message = parsed.error.issues[0]?.message ?? "Invalid order payload";
+        return next(new HttpError(400, "INVALID_ORDER", message));
+    }
+    const input = { ...parsed.data, pence: Math.round(parsed.data.amount * 100) };
     const key = req.get("idempotency-key") || null;
-    if (key && key.length > 200) return res.status(400).json({ error: "Idempotency-Key is too long" });
+    if (key && key.length > 200) return next(new HttpError(400, "IDEMPOTENCY_KEY_TOO_LONG", "Idempotency-Key is too long"));
 
     const fingerprint = createHash("sha256")
         .update(JSON.stringify([input.customerName, input.email.toLowerCase(), input.pence, input.currency]))
@@ -56,13 +52,15 @@ orders.post("/orders", express.json({ limit: "10kb" }), async (req, res) => {
         return created.rows[0];
     });
 
-    if (order.fingerprint !== fingerprint) return res.status(422).json({ error: "Idempotency-Key was already used for a different order" });
-    res.status(201).json(publicOrder(order));
+    if (order.fingerprint !== fingerprint) {
+        return next(new HttpError(422, "IDEMPOTENCY_KEY_REUSED", "Idempotency-Key was already used for a different order"));
+    }
+    return sendSuccess(res, publicOrder(order), 201);
 });
 
-orders.get("/orders/:id", async (req, res) => {
+orders.get("/orders/:id", async (req, res, next) => {
     const id = req.params.id;
     const row = /^\d{1,9}$/.test(id) ? (await pool.query("SELECT * FROM orders WHERE id = $1", [id])).rows[0] : undefined;
-    if (!row) return res.status(404).json({ error: "order not found" });
-    res.json(publicOrder(row));
+    if (!row) return next(new HttpError(404, "ORDER_NOT_FOUND", "Order not found"));
+    return sendSuccess(res, publicOrder(row));
 });

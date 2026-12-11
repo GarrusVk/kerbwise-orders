@@ -41,11 +41,14 @@ async function call(method, path, raw, headers) {
         return { status: 0, json: null, error: e.name === "TimeoutError" ? "no answer in 8 seconds" : "could not connect" };
     }
 }
+const payloadOf = (response) => (response.json && response.json.data !== undefined ? response.json.data : response.json);
 const newOrder = (amount, headers) => call("POST", "/orders", JSON.stringify({ customerName: "Test Customer", email: "test.customer@mail.example", amount, currency: "GBP" }), headers);
 const getOrder = (id) => call("GET", "/orders/" + encodeURIComponent(id));
 const statusOf = async (id) => {
+    if (id === undefined || id === null) return "order creation failed";
     const r = await getOrder(id);
-    return r.json && r.json.status ? r.json.status : "unreadable (" + r.status + ")";
+    const payload = payloadOf(r);
+    return payload && payload.status ? payload.status : "unreadable (" + r.status + ")";
 };
 const event = (type, orderRef, amount, created) => ({ id: eventId(), type, created: created || now(), data: { orderRef: String(orderRef), amount, currency: "GBP" } });
 const deliver = (raw, sig) => call("POST", "/webhooks/payments", raw, sig === null ? {} : { "brindlepay-signature": sig });
@@ -59,14 +62,15 @@ async function stepOne() {
     };
 
     const created = await newOrder(24.5);
-    const id = created.json && created.json.id;
-    check("1. POST /orders makes a pending order", created.status === 201 && id !== undefined && created.json.status === "pending", "got " + show(created) + " " + JSON.stringify(created.json));
+    const createdPayload = payloadOf(created);
+    const id = createdPayload && createdPayload.id;
+    check("1. POST /orders makes a pending order", created.status === 201 && id !== undefined && createdPayload.status === "pending", "got " + show(created) + " " + JSON.stringify(created.json));
 
     const read = id === undefined ? { status: 0, error: "no order id" } : await getOrder(id);
     const missing = await getOrder("99999999");
     check(
         "2. GET /orders/:id returns it, and 404 for an unknown id",
-        read.status === 200 && read.json && String(read.json.id) === String(id) && missing.status === 404,
+        read.status === 200 && payloadOf(read) && String(payloadOf(read).id) === String(id) && missing.status === 404,
         "got " + show(read) + " and " + show(missing)
     );
 
@@ -83,7 +87,8 @@ async function stepOne() {
     } else check("4. A signed payment.succeeded makes the order paid", false, "no order to pay");
 
     const second = await newOrder(12);
-    const id2 = second.json && second.json.id;
+    const secondPayload = payloadOf(second);
+    const id2 = secondPayload && secondPayload.id;
     if (id2 !== undefined) {
         const raw = JSON.stringify(event("payment.succeeded", id2, 1200));
         const t = now();
@@ -99,7 +104,12 @@ async function real() {
     const line = (name, text) => console.log(name.padEnd(52) + text);
     const order = async (amount) => {
         const r = await newOrder(amount);
-        return r.json ? r.json.id : undefined;
+        const payload = payloadOf(r);
+        if (r.status !== 201 || !payload || payload.id === undefined) {
+            console.log("Order setup failed:", show(r), JSON.stringify(r.json));
+            return undefined;
+        }
+        return payload.id;
     };
     console.log("What the live system sent, and what your API answered. Nothing here says pass or fail.\n");
 
@@ -160,7 +170,10 @@ async function real() {
 
     const key = "checkout-" + Date.now();
     const pair = await Promise.all([newOrder(64, { "idempotency-key": key }), newOrder(64, { "idempotency-key": key })]);
-    const ids = pair.map((r) => (r.json ? r.json.id : undefined));
+    const ids = pair.map((r) => {
+        const payload = payloadOf(r);
+        return payload ? payload.id : undefined;
+    });
     line(
         "K. The same checkout sent twice at once",
         "answers " + pair.map(show).join(" and ") + ", order ids " + ids.join(" and ") + (ids[0] !== undefined && String(ids[0]) === String(ids[1]) ? " (one order)" : " (two orders)")

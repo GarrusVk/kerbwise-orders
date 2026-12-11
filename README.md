@@ -30,4 +30,8 @@ npm run typecheck
 | `POST /webhooks/payments` | Brindlepay events.                                                         |
 | `GET /review`             | Dele's list of odd payments. Any user name, password `REVIEW_PASSWORD`.    |
 
+JSON API successes use `{ "success": true, "data": ... }`. Errors use `{ "success": false, "error": { "code": ..., "message": ..., "requestId": ... } }`; the request ID is also returned in `X-Request-Id`. Internal errors return a generic message, while the server logs a redacted diagnostic keyed by request ID. The review page remains HTML.
+
+Shared HTTP response helpers and typed errors live in [src/http](src/http); route handlers should use these instead of building one-off JSON envelopes.
+
 My choices, and what is missing, are in [DECISIONS.md](DECISIONS.md).
